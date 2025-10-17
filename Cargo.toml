@@ -1,0 +1,8 @@
+[package]
+name = "wonderland"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+timely = "0.24"
+differential-dataflow = "0.17"
