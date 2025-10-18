@@ -6,3 +6,7 @@ edition = "2024"
 [dependencies]
 timely = "0.24"
 differential-dataflow = "0.17"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2.0.107", features = ["full"] }
+prettyplease = "0.2"
