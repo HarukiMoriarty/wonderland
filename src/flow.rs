@@ -113,10 +113,19 @@ impl Flow {
     }
 }
 
+/// How to parse input CSV fields for an input relation.
+#[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]
+pub enum InputType {
+    /// Parse each field as u64 (default)
+    Numeric,
+    /// Parse each field as owned String
+    Text,
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Stratum {
-    // inputs: name -> (arity, id, read_path)
-    inputs: HashMap<String, (usize, u64, String)>,
+    // inputs: name -> (arity, id, read_path, parse_type)
+    inputs: HashMap<String, (usize, u64, String, InputType)>,
     // outputs: name -> (id, write_path)
     outputs: HashMap<String, (u64, String)>,
     flows: Vec<Flow>,
@@ -141,7 +150,22 @@ impl Stratum {
     pub fn with_input(mut self, name: impl Into<String>, size: usize, id: u64) -> Self {
         let n = name.into();
         let default_path = format!("../{}.csv", n);
-        self.inputs.insert(n, (size, id, default_path));
+        self.inputs
+            .insert(n, (size, id, default_path, InputType::Numeric));
+        self
+    }
+
+    /// Add an input with an explicit parse type (Numeric or Text).
+    pub fn with_input_typed(
+        mut self,
+        name: impl Into<String>,
+        size: usize,
+        id: u64,
+        input_type: InputType,
+    ) -> Self {
+        let n = name.into();
+        let default_path = format!("../{}.csv", n);
+        self.inputs.insert(n, (size, id, default_path, input_type));
         self
     }
 
@@ -160,7 +184,7 @@ impl Stratum {
         self.inputs
             .entry(n.clone())
             .and_modify(|e| e.2 = p.clone())
-            .or_insert((0, 0, p));
+            .or_insert((0, 0, p, InputType::Numeric));
         self
     }
 
@@ -172,6 +196,16 @@ impl Stratum {
             .entry(n.clone())
             .and_modify(|e| e.1 = p.clone())
             .or_insert((0, p));
+        self
+    }
+
+    /// Chainable builder: set input parse type (e.g., StringHash) for a named input.
+    pub fn with_input_type(mut self, name: impl Into<String>, input_type: InputType) -> Self {
+        let n = name.into();
+        self.inputs
+            .entry(n.clone())
+            .and_modify(|e| e.3 = input_type)
+            .or_insert((0, 0, String::new(), input_type));
         self
     }
 
@@ -231,7 +265,7 @@ impl Stratum {
     }
 
     /// Getters
-    pub fn inputs(&self) -> &HashMap<String, (usize, u64, String)> {
+    pub fn inputs(&self) -> &HashMap<String, (usize, u64, String, InputType)> {
         &self.inputs
     }
     pub fn outputs(&self) -> &HashMap<String, (u64, String)> {

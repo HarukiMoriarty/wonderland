@@ -1,9 +1,9 @@
 use std::path::Path;
 
-use wonderland::Flow;
 use wonderland::Stratum;
 use wonderland::TransformationArgument;
 use wonderland::generate_project_at;
+use wonderland::{Flow, InputType};
 
 fn main() -> std::io::Result<()> {
     // IDs you choose; just keep them consistent:
@@ -13,9 +13,9 @@ fn main() -> std::io::Result<()> {
     let reach_idb = 7;
 
     let stratum = Stratum::new()
-        // Inputs
-        .with_input("arc", 3, 1) // arc.csv lines: "src,dst,test"
-        .with_input("reach", 1, 2) // reach.csv lines: "y"
+        // Inputs (set both to Text to test string support end-to-end)
+        .with_input_typed("arc", 3, 1, InputType::Text) // arc.csv lines: "src,dst,test"
+        .with_input_typed("reach", 1, 2, InputType::Text) // reach.csv lines: "y"
         // Arc(src,dst,test) -> KV keyed by src, value (dst,test)
         .with_flow(Flow::RowToKv {
             input: 1,

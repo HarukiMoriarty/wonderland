@@ -1,4 +1,4 @@
-use crate::flow::{Flow, Stratum};
+use crate::flow::{Flow, InputType, Stratum};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::HashMap;
@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::args::{
     build_key_val_from_join_args, build_key_val_from_kv_args, build_key_val_from_row_args,
 };
-use super::helpers::{key_value_type_tokens, row_pattern_and_fields, row_type_tokens};
+use super::helpers::{row_pattern_and_fields, row_type_tokens};
 
 // With Stratum providing idb -> [rule_outputs], we can use it directly. Given the
 // user guarantees flow order (producers before consumers), we can generate code
@@ -35,7 +35,7 @@ pub fn gen_iterative_block(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Token
     let enter_stmts: Vec<TokenStream> = s
         .inputs()
         .iter()
-        .map(|(_name, (_arity, id, _path))| {
+        .map(|(_name, (_arity, id, _path, _itype))| {
             let id = *id;
             let coll = id2ident[&id].clone();
             let entered = format_ident!("{}_in", coll);
@@ -48,7 +48,7 @@ pub fn gen_iterative_block(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Token
     let mut current: HashMap<u64, Ident> = HashMap::new();
 
     // Seed current with EDBs and IDBs
-    for (_name, (_arity, id, _path)) in s.inputs() {
+    for (_name, (_arity, id, _path, _itype)) in s.inputs() {
         current.insert(*id, format_ident!("{}_in", id2ident[id]));
     }
     for idb in &idb_list {
@@ -69,14 +69,21 @@ pub fn gen_iterative_block(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Token
                 let inp = current[input].clone();
                 let bind = format_ident!("t_{}", output);
                 let (row_pat, row_fields) = row_pattern_and_fields(*input_arity);
-                let row_ty = row_type_tokens(*input_arity);
+                let itype = s
+                    .inputs()
+                    .values()
+                    .find_map(|t| if t.1 == *input { Some(t.3) } else { None })
+                    .unwrap_or(InputType::Numeric);
+                let row_ty = row_type_tokens(itype, *input_arity);
                 let out_key = build_key_val_from_row_args(key, &row_fields);
                 let out_val = build_key_val_from_row_args(value, &row_fields);
 
                 flow_stmts.push(quote! {
                     let #bind = #inp
                         .flat_map(|#row_pat: #row_ty| std::iter::once(( #out_key, #out_val )))
-                        .inspect(|rec| eprintln!("[op][RowToKv/inner->{}] {:?}", stringify!(#bind), rec));
+                        .inspect(|_| { static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); 
+                                      let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                      if count % 1000 == 0 { eprintln!("[op][RowToKv/inner->{}] {} records", stringify!(#bind), count); } });
                 });
 
                 current.insert(*output, bind);
@@ -96,17 +103,19 @@ pub fn gen_iterative_block(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Token
                 flow_stmts.push(quote! {
                     let #bind = #inp
                         .flat_map(|(k, v)| std::iter::once( ( #out_key, #out_val ) ))
-                        .inspect(|rec| eprintln!("[op][KvToKv/inner KV->KV->{}] {:?}", stringify!(#bind), rec));
+                        .inspect(|_| { static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); 
+                                      let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                      if count % 1000 == 0 { eprintln!("[op][KvToKv/inner KV->KV->{}] {} records", stringify!(#bind), count); } });
                 });
                 current.insert(*output, bind);
             }
             Flow::JoinKvKv {
                 left,
                 left_key_arity: _,
-                left_value_arity,
+                left_value_arity: _,
                 right,
                 right_key_arity: _,
-                right_value_arity,
+                right_value_arity: _,
                 output,
                 key,
                 value,
@@ -133,20 +142,20 @@ pub fn gen_iterative_block(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Token
                     arr
                 };
 
-                let l_val_ty = key_value_type_tokens(*left_value_arity);
-                let r_val_ty = key_value_type_tokens(*right_value_arity);
                 let out_key = build_key_val_from_join_args(key);
                 let out_val = build_key_val_from_join_args(value);
 
                 flow_stmts.push(quote! {
                     let #bind =
                         #l_arr
-                            .join_core(&#r_arr, |k, lv: &#l_val_ty, rv: &#r_val_ty| {
+                            .join_core(&#r_arr, |k, lv, rv| {
                                 let out_key = #out_key;
                                 let out_val = #out_val;
                                 Some((out_key, out_val))
                             })
-                            .inspect(|rec| eprintln!("[op][JoinKvKv/inner->{}] {:?}", stringify!(#bind), rec));
+                            .inspect(|_| { static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); 
+                                          let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                          if count % 1000 == 0 { eprintln!("[op][JoinKvKv/inner->{}] {} records", stringify!(#bind), count); } });
                 });
 
                 current.insert(*output, bind);
@@ -179,7 +188,9 @@ pub fn gen_iterative_block(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Token
         union_stmts.push(quote! {
             let #next_name = #concat_expr
                 .reduce(|_k, _in, out| out.push(((), 1))) // set semantics
-                .inspect(|rec| eprintln!("[idb][{}] {:?}", stringify!(#next_name), rec));
+                .inspect(|_| { static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); 
+                              let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                              if count % 1000 == 0 { eprintln!("[idb][{}] {} records", stringify!(#next_name), count); } });
         });
     }
 

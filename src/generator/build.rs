@@ -27,6 +27,7 @@ fn gen_imports(stratum: &Stratum) -> TokenStream {
     quote! {
         use std::fs::File;
         use std::io::{BufRead, BufReader};
+        use std::time::Instant;
 
         use differential_dataflow::input::Input;
         use differential_dataflow::operators::*;
@@ -68,9 +69,12 @@ pub fn generate_main(stratum: &Stratum) -> String {
 
         fn main() {
             timely::execute_from_args(std::env::args(), |worker| {
+                // --- Runtime setup -------------------------------------------------
+                let start = Instant::now();
                 let peers = worker.peers();
                 let index = worker.index();
 
+                // --- Build dataflow graph -----------------------------------------
                 #lhs_binding =
                     worker.dataflow::<(), _, _>(|scope| {
                         #(#input_decls)*
@@ -84,10 +88,24 @@ pub fn generate_main(stratum: &Stratum) -> String {
                         #ret_expr
                     });
 
+                if index == 0 {
+                    println!("{:?}:\tDataflow assembled", start.elapsed());
+                }
+
+                // --- Data ingestion -----------------------------------------------
                 #(#ingest_stmts)*
                 #(#close_stmts)*
 
+                if index == 0 {
+                    println!("{:?}:\tData loaded", start.elapsed());
+                }
+
+                // --- Execute to fixpoint -------------------------------------------
                 while worker.step() {}
+
+                if index == 0 {
+                    println!("{:?}:\tFixpoint reached", start.elapsed());
+                }
             }).unwrap();
         }
     };

@@ -6,7 +6,7 @@
 //! - Generate per-input CSV readers based on configured paths.
 //! - Close all handles at the end of ingestion.
 
-use crate::flow::Stratum;
+use crate::flow::{InputType, Stratum};
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ pub fn gen_input_decls(
     input_order
         .iter()
         .map(|name| {
-            let (_arity, id, _path) = &s.inputs()[name];
+            let (_arity, id, _path, _itype) = &s.inputs()[name];
             let id = *id;
             let coll = id2ident[&id].clone();
             let handle = format_ident!("h_{}", sanitize(name));
@@ -60,29 +60,64 @@ pub fn gen_ingest_stmts(input_order: &[String], s: &Stratum) -> Vec<TokenStream>
     input_order
         .iter()
         .map(|name| {
-            let (arity, _id, path) = &s.inputs()[name];
+            let (arity, _id, path, itype) = &s.inputs()[name];
             let arity = *arity;
             let handle = format_ident!("h_{}", sanitize(name));
             let path_lit = path.clone();
 
             let field_idents: Vec<Ident> = (0..arity).map(|i| format_ident!("f{}", i)).collect();
 
-            let parse_stmts: Vec<TokenStream> = field_idents
-                .iter()
-                .enumerate()
-                .map(|(i, ident)| {
-                    let miss = format!("missing field {}", i);
-                    let bad = format!("bad field {}", i);
+            let parse_stmts: Vec<TokenStream> = match itype {
+                InputType::Numeric => field_idents
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ident)| {
+                        let miss = format!("missing field {}", i);
+                        let bad = format!("bad field {}", i);
+                        quote! {
+                            let #ident: u64 = tuple.next().expect(#miss).parse().expect(#bad);
+                        }
+                    })
+                    .collect(),
+                InputType::Text => field_idents
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ident)| {
+                        let miss = format!("missing field {}", i);
+                        quote! {
+                            let #ident: String = tuple.next().expect(#miss).to_string();
+                        }
+                    })
+                    .collect(),
+            };
+            // Determine whether this worker should ingest the record.
+            // Numeric inputs are sharded by first field modulo peers.
+            // Text inputs use a stable FNV-1a hash of the first field to shard across workers,
+            // while keeping the record values as Strings (no hashing of data itself).
+            let should_send_stmt: TokenStream = match itype {
+                InputType::Numeric => {
+                    let shard_key = field_idents[0].clone();
+                    quote! { let should_send = ((#shard_key as usize) % peers) == index; }
+                }
+                InputType::Text => {
+                    let shard_key = field_idents[0].clone();
                     quote! {
-                        let #ident: u64 = tuple.next().expect(#miss).parse().expect(#bad);
+                        let should_send = {
+                            // Stable 64-bit FNV-1a over bytes of the first field
+                            let mut hash: u64 = 0xcbf29ce484222325;
+                            for &b in #shard_key.as_bytes() {
+                                hash ^= b as u64;
+                                hash = hash.wrapping_mul(0x100000001b3);
+                            }
+                            ((hash as usize) % peers) == index
+                        };
                     }
-                })
-                .collect();
-
-            let shard_key = field_idents[0].clone();
+                }
+            };
 
             let elem_expr = if arity == 1 {
-                quote! { #shard_key }
+                let x0 = field_idents[0].clone();
+                quote! { #x0 }
             } else {
                 quote! { ( #(#field_idents),* ) }
             };
@@ -97,8 +132,8 @@ pub fn gen_ingest_stmts(input_order: &[String], s: &Stratum) -> Vec<TokenStream>
                         let line = line.expect("read error");
                         let mut tuple = line.split(',');
                         #(#parse_stmts)*
-
-                        if (#shard_key as usize) % peers == index {
+                        #should_send_stmt
+                        if should_send {
                             #handle.update(#elem_expr, 1i64);
                         }
                     }

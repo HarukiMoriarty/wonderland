@@ -1,4 +1,4 @@
-use crate::flow::{Flow, Stratum};
+use crate::flow::{Flow, InputType, Stratum};
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use std::collections::HashMap;
@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use super::args::{
     build_key_val_from_join_args, build_key_val_from_kv_args, build_key_val_from_row_args,
 };
-use super::helpers::{id_to_var, key_value_type_tokens, row_pattern_and_fields, row_type_tokens};
+use super::helpers::{id_to_var, row_pattern_and_fields, row_type_tokens};
 /// Generate the non-recursive (static) differential dataflow pipelines.
 pub fn gen_static_flows(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Vec<TokenStream> {
     let mut v = Vec::new();
@@ -27,7 +27,12 @@ pub fn gen_static_flows(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Vec<Toke
                 let out = id_to_var(id2ident, s, *output);
 
                 let (row_pat, row_fields) = row_pattern_and_fields(*input_arity);
-                let row_ty = row_type_tokens(*input_arity);
+                let itype = s
+                    .inputs()
+                    .values()
+                    .find_map(|t| if t.1 == *input { Some(t.3) } else { None })
+                    .unwrap_or(InputType::Numeric);
+                let row_ty = row_type_tokens(itype, *input_arity);
                 let out_key = build_key_val_from_row_args(key, &row_fields);
                 let out_val = build_key_val_from_row_args(value, &row_fields);
 
@@ -63,10 +68,10 @@ pub fn gen_static_flows(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Vec<Toke
             Flow::JoinKvKv {
                 left,
                 left_key_arity: _,
-                left_value_arity,
+                left_value_arity: _,
                 right,
                 right_key_arity: _,
-                right_value_arity,
+                right_value_arity: _,
                 output,
                 key,
                 value,
@@ -94,16 +99,13 @@ pub fn gen_static_flows(id2ident: &HashMap<u64, Ident>, s: &Stratum) -> Vec<Toke
                 };
                 let out = id_to_var(id2ident, s, *output);
 
-                let l_val_ty = key_value_type_tokens(*left_value_arity);
-                let r_val_ty = key_value_type_tokens(*right_value_arity);
-
                 let out_key = build_key_val_from_join_args(key);
                 let out_val = build_key_val_from_join_args(value);
 
                 v.push(quote! {
                     let #out =
                         #l
-                            .join_core(&#r, |k, lv: &#l_val_ty, rv: &#r_val_ty| {
+                            .join_core(&#r, |k, lv, rv| {
                                 let out_key = #out_key;
                                 let out_val = #out_val;
                                 Some((out_key, out_val))

@@ -64,7 +64,8 @@ pub fn build_key_val_from_join_args(args: &[TransformationArgument]) -> TokenStr
         let ts = match *a {
             TransformationArgument::Jn((is_left, is_key, idx)) => {
                 if is_key {
-                    quote! { k }
+                    // `k` is a reference in join_core; clone to produce an owned key.
+                    quote! { k.clone() }
                 } else if is_left {
                     proj_tuple_field("lv", idx)
                 } else {
@@ -81,7 +82,9 @@ pub fn build_key_val_from_join_args(args: &[TransformationArgument]) -> TokenStr
 fn proj_tuple_field(base: &str, idx: usize) -> TokenStream {
     let i = syn::Index::from(idx);
     let ident = proc_macro2::Ident::new(base, proc_macro2::Span::call_site());
-    quote! { #ident.#i }
+    // `lv` and `rv` are references to tuple values in join_core; clone to get owned field
+    // values regardless of whether the field is Copy (u64) or owned (String).
+    quote! { #ident.#i.clone() }
 }
 
 /// Pack parts as a tuple with correct 1-tuple syntax.
